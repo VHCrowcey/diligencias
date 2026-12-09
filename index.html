@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#1b2a4a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Diligências">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Diligências</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #f2f3f5; color: #1c1c1c; }
+  header { background: #1b2a4a; color: #fff; padding: 14px 16px; padding-top: max(14px, env(safe-area-inset-top)); }
+  header h1 { margin: 0; font-size: 18px; }
+  header small { opacity: .8; word-break: break-all; }
+  .tela { display: none; padding: 16px; }
+  .tela p { margin: 0 0 10px; }
+  input, select { width: 100%; font-size: 16px; padding: 12px; border: 1px solid #bbb; border-radius: 10px; background: #fff; }
+  .btn { margin-top: 10px; width: 100%; padding: 14px; font-size: 16px; font-weight: 600; border: 0; border-radius: 10px;
+    background: #1b2a4a; color: #fff; }
+  .btn.cinza { background: #ddd; color: #1c1c1c; font-weight: 400; font-size: 14px; }
+  #grade { display: none; grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px; }
+  button.cat { position: relative; min-height: 78px; border: 0; border-radius: 12px; background: #fff; color: #1c1c1c;
+    box-shadow: 0 1px 3px rgba(0,0,0,.15); font-size: 15px; font-weight: 600; padding: 10px; text-align: left; }
+  button.cat:active { transform: scale(.97); background: #e8eefc; }
+  button.cat.gps { background: #fff7e0; }
+  .badge { position: absolute; top: 6px; right: 8px; background: #1b2a4a; color: #fff; border-radius: 10px; font-size: 12px; padding: 1px 7px; }
+  .badge:empty { display: none; }
+  .gpsicon { display: block; font-size: 11px; font-weight: 400; color: #8a6d00; margin-top: 4px; }
+  #rodape { display: none; padding: 0 12px 100px; }
+  #aviso { position: fixed; left: 12px; right: 12px; bottom: max(16px, env(safe-area-inset-bottom)); background: #1c1c1c; color: #fff;
+    border-radius: 10px; padding: 14px; display: none; align-items: center; justify-content: space-between; gap: 10px; }
+  #aviso.erro { background: #b3261e; }
+  #aviso button { background: none; border: 1px solid #fff; color: #fff; border-radius: 8px; padding: 6px 12px; }
+</style>
+<script src="config.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+<header><h1>Registrar diligência</h1><small id="usuario"></small></header>
+
+<div class="tela" id="telaLogin">
+  <p>Entre com a conta Google que tem acesso de edição à planilha de estatística.</p>
+  <button class="btn" id="btnEntrar">Entrar com Google</button>
+</div>
+
+<div class="tela" id="telaConfig">
+  <p><b>1. Cole o link da planilha de estatística</b></p>
+  <input id="link" type="url" placeholder="https://docs.google.com/spreadsheets/d/...">
+  <button class="btn" id="btnAbrir">Abrir planilha</button>
+  <div id="passo2" style="display:none; margin-top:18px">
+    <p><b>2. Escolha a sua aba</b></p>
+    <select id="abas"></select>
+    <button class="btn" id="btnSalvar">Começar a registrar</button>
+  </div>
+  <button class="btn cinza" id="btnSair1" style="margin-top:24px">Sair / trocar de conta</button>
+</div>
+
+<div id="grade"></div>
+<div id="rodape">
+  <button class="btn cinza" id="btnTrocar">Trocar planilha ou aba</button>
+  <button class="btn cinza" id="btnSair2">Sair / trocar de conta</button>
+</div>
+<div id="aviso"><span id="avisoTexto"></span><button id="btnDesfazer">Desfazer</button></div>
+
+<script>
+const MESES = ['JAN','FEV','MAR','ABR','MAI','JUN','JUL','AGO','SET','OUT','NOV','DEZ'];
+const COM_GPS = ['DILIGENCIA EXTERNA'];
+const ESCOPOS = 'https://www.googleapis.com/auth/spreadsheets openid email';
+const API = 'https://sheets.googleapis.com/v4/spreadsheets/';
+const $ = id => document.getElementById(id);
+const norm = t => String(t).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+const ls = {
+  get: k => { try { return JSON.parse(localStorage.getItem('dil_' + k)); } catch (e) { return null; } },
+  set: (k, v) => localStorage.setItem('dil_' + k, JSON.stringify(v)),
+  del: k => localStorage.removeItem('dil_' + k)
+};
+
+let tokenClient = null, token = null, tokenExp = 0, email = ls.get('email');
+let quadro = null, ultimo = null, timer = null, pendente = null;
+
+/* ---------- Login (Google Identity Services) ---------- */
+function iniciarGoogle() {
+  if (!window.google || !google.accounts) return setTimeout(iniciarGoogle, 200);
+  if (CONFIG.CLIENT_ID.indexOf('COLE_AQUI') === 0) return mostrar('CLIENT_ID não configurado em config.js.', true);
+  tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: CONFIG.CLIENT_ID, scope: ESCOPOS, callback: aoReceberToken,
+    error_callback: e => mostrar('Login cancelado ou bloqueado (' + (e.type || 'erro') + '). Permita pop-ups e tente de novo.', true)
+  });
+  const t = ls.get('token');
+  if (t && t.exp > Date.now() + 60000) { token = t.v; tokenExp = t.exp; entrouOk(); }
+  else telaLogin();
+}
+
+function pedirToken(trocarConta) {
+  tokenClient.requestAccessToken({ prompt: trocarConta || !email ? 'select_account' : '', hint: trocarConta ? undefined : (email || undefined) });
+}
+
+async function aoReceberToken(r) {
+  if (r.error) return mostrar('Não foi possível entrar: ' + r.error, true);
+  token = r.access_token; tokenExp = Date.now() + (r.expires_in - 60) * 1000;
+  ls.set('token', { v: token, exp: tokenExp });
+  try {
+    const u = await (await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + token } })).json();
+    if (email && u.email !== email) { ls.del('planilha'); ls.del('aba'); ls.del('hoje'); }
+    email = u.email; ls.set('email', email);
+  } catch (e) { /* segue sem o e-mail na tela */ }
+  if (pendente) { const p = pendente; pendente = null; return p(); }
+  try { await central({ acao: 'verificar' }); }
+  catch (e) { mostrar(e.message, true); return sairLocal(); }
+  entrouOk();
+}
+
+/** Garante token válido; se expirou, pede de novo (normalmente sem perguntar nada) e repete a ação. */
+function comToken(acao) {
+  if (token && Date.now() < tokenExp) return acao();
+  pendente = acao; pedirToken(false);
+}
+
+function sair() {
+  if (token && google.accounts) google.accounts.oauth2.revoke(token, () => {});
+  sairLocal();
+}
+function sairLocal() {
+  ['token', 'email', 'planilha', 'aba', 'hoje'].forEach(ls.del);
+  token = null; email = null; quadro = null; telaLogin();
+}
+
+/* ---------- Telas ---------- */
+function telas(qual) {
+  ['telaLogin', 'telaConfig'].forEach(t => $(t).style.display = t === qual ? 'block' : 'none');
+  $('grade').style.display = qual === 'botoes' ? 'grid' : 'none';
+  $('rodape').style.display = qual === 'botoes' ? 'block' : 'none';
+}
+function telaLogin() { $('usuario').textContent = ''; telas('telaLogin'); }
+function telaConfig() { $('usuario').textContent = email || ''; $('passo2').style.display = 'none'; telas('telaConfig'); }
+
+async function entrouOk() {
+  const id = ls.get('planilha'), aba = ls.get('aba');
+  if (!id || !aba) return telaConfig();
+  try { await carregarQuadro(id, aba); telaBotoes(); }
+  catch (e) { mostrar(e.message, true); telaConfig(); }
+}
+
+function telaBotoes() {
+  $('usuario').textContent = (email || '') + ' · ' + quadro.aba;
+  const g = $('grade'); g.innerHTML = '';
+  quadro.categorias.forEach(c => {
+    const gps = COM_GPS.includes(norm(c.nome));
+    const b = document.createElement('button');
+    b.className = 'cat' + (gps ? ' gps' : ''); b.dataset.cat = c.nome;
+    b.innerHTML = '<span class="badge"></span>';
+    b.appendChild(document.createTextNode(c.nome));
+    if (gps) b.insertAdjacentHTML('beforeend', '<span class="gpsicon">📍 grava localização</span>');
+    b.onclick = () => tocar(c.nome);
+    g.appendChild(b);
+  });
+  telas('botoes'); atualizarContagem();
+}
+
+/* ---------- Planilha (API do Google Sheets, com a conta do policial) ---------- */
+async function api(caminho, opcoes) {
+  opcoes = opcoes || {};
+  opcoes.headers = Object.assign({ Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, opcoes.headers || {});
+  const r = await fetch(API + caminho, opcoes);
+  if (r.status === 401) { ls.del('token'); token = null; throw new Error('Sessão expirada. Toque de novo.'); }
+  if (r.status === 403 || r.status === 404) throw new Error('Sua conta não tem acesso de edição a esta planilha.');
+  if (!r.ok) throw new Error('Erro da planilha (' + r.status + ').');
+  return r.json();
+}
+const faixa = (aba, a1) => encodeURIComponent("'" + aba.replace(/'/g, "''") + "'!" + a1);
+const letra = n => { let s = ''; n++; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+const idDoLink = l => { const m = String(l).match(/\/d\/([a-zA-Z0-9_-]{20,})/); return m ? m[1] : String(l).trim(); };
+
+async function carregarQuadro(id, aba) {
+  const v = (await api(id + '/values/' + faixa(aba, 'A1:Z80'))).values || [];
+  let lc = -1, cd = -1;
+  for (let r = 0; r < Math.min(v.length, 30) && lc < 0; r++)
+    for (let c = 0; c < (v[r] || []).length; c++) if (norm(v[r][c]) === 'DADOS') { lc = r; cd = c; break; }
+  if (lc < 0) throw new Error('A aba "' + aba + '" não tem a célula "DADOS". Escolha a sua aba.');
+  const colMes = {};
+  [lc, lc - 1].forEach(r => { if (r >= 0) (v[r] || []).forEach((t, c) => { const n = norm(t);
+    MESES.forEach((m, i) => { if (colMes[i] === undefined && n.indexOf(m) === 0) colMes[i] = c; }); }); });
+  const categorias = [];
+  for (let r = lc + 1; r < v.length; r++) { const nome = String((v[r] || [])[cd] || '').trim(); if (!nome) break; categorias.push({ nome, linha: r + 1 }); }
+  if (!categorias.length) throw new Error('Nenhuma categoria abaixo de "DADOS".');
+  quadro = { id, aba, categorias, colMes };
+}
+
+async function somar(categoria, mes, delta) {
+  const cat = quadro.categorias.find(c => c.nome === categoria);
+  const col = quadro.colMes[mes];
+  if (col === undefined) throw new Error('Coluna do mês ' + MESES[mes] + ' não encontrada.');
+  const a1 = letra(col) + cat.linha;
+  const atual = ((await api(quadro.id + '/values/' + faixa(quadro.aba, a1) + '?valueRenderOption=FORMULA')).values || [['']])[0][0];
+  if (typeof atual === 'string' && atual.startsWith('=')) throw new Error('A célula de ' + MESES[mes] + ' tem fórmula; não vou sobrescrever.');
+  await api(quadro.id + '/values/' + faixa(quadro.aba, a1) + '?valueInputOption=RAW',
+    { method: 'PUT', body: JSON.stringify({ values: [[(Number(atual) || 0) + delta]] }) });
+}
+
+/* ---------- Registro central ---------- */
+async function central(dados) {
+  if (CONFIG.URL_REGISTRO_CENTRAL.indexOf('https://') !== 0) throw new Error('URL do Registro central não configurada em config.js.');
+  dados.access_token = token;
+  const r = await fetch(CONFIG.URL_REGISTRO_CENTRAL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(dados) });
+  const j = await r.json().catch(() => ({ ok: false, erro: 'Resposta inválida do Registro central.' }));
+  if (!j.ok) throw new Error(j.erro || 'Falha no Registro central.');
+}
+
+/* ---------- Toque ---------- */
+// comToken é chamado direto no toque: se o login expirou, a janela do Google abre sem ser bloqueada.
+function tocar(cat) {
+  comToken(() => {
+    if (!COM_GPS.includes(norm(cat))) return enviar(cat, null);
+    mostrar('Obtendo localização…');
+    if (!navigator.geolocation) return mostrar('Este navegador não fornece GPS. Nada foi gravado.', true);
+    navigator.geolocation.getCurrentPosition(
+      p => enviar(cat, { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
+      e => mostrar('GPS indisponível (' + e.message + '). Nada foi gravado.', true),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  });
+}
+
+let ocupado = false;
+async function enviar(cat, gps) {
+  if (ocupado) return; ocupado = true;
+  const mes = new Date().getMonth();
+  mostrar('Gravando…');
+  try {
+    await somar(cat, mes, 1);
+    const reg = { acao: 'registrar', id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random(),
+      planilha: quadro.id, aba: quadro.aba, categoria: cat, mes: MESES[mes], gps };
+    try { await central(reg); }
+    catch (e) { await somar(cat, mes, -1).catch(() => {}); throw new Error('Nada foi gravado: ' + e.message); }
+    ultimo = { id: reg.id, categoria: cat, mes };
+    contar(cat, 1);
+    if (navigator.vibrate) navigator.vibrate(60);
+    mostrar('✔ ' + cat + ' +1', false, true);
+  } catch (e) { mostrar(e.message, true); }
+  finally { ocupado = false; }
+}
+
+$('btnDesfazer').onclick = () => {
+  if (!ultimo) return;
+  const u = ultimo; ultimo = null;
+  comToken(async () => {
+    mostrar('Desfazendo…');
+    try { await somar(u.categoria, u.mes, -1); await central({ acao: 'desfazer', id: u.id }); contar(u.categoria, -1); mostrar('Registro desfeito.'); }
+    catch (e) { mostrar(e.message, true); }
+  });
+};
+
+/* ---------- Contador do dia (só no aparelho) ---------- */
+const hoje = () => new Date().toLocaleDateString('sv-SE');
+function contagem() { const h = ls.get('hoje'); return h && h.dia === hoje() ? h.c : {}; }
+function contar(cat, d) { const c = contagem(); c[cat] = Math.max(0, (c[cat] || 0) + d); ls.set('hoje', { dia: hoje(), c }); atualizarContagem(); }
+function atualizarContagem() { const c = contagem(); document.querySelectorAll('button.cat').forEach(b => b.querySelector('.badge').textContent = c[b.dataset.cat] || ''); }
+
+/* ---------- Configuração ---------- */
+$('btnEntrar').onclick = () => pedirToken(true);
+$('btnSair1').onclick = $('btnSair2').onclick = sair;
+$('btnTrocar').onclick = () => { ls.del('planilha'); ls.del('aba'); telaConfig(); };
+
+$('btnAbrir').onclick = () => comToken(async () => {
+  const id = idDoLink($('link').value);
+  if (!id) return mostrar('Cole o link da planilha.', true);
+  mostrar('Abrindo planilha…');
+  try {
+    const m = await api(id + '?fields=properties.title,sheets.properties.title');
+    const sel = $('abas'); sel.innerHTML = '';
+    m.sheets.map(s => s.properties.title).filter(n => norm(n) !== 'TOTAL' && n.trim() !== '-')
+      .forEach(n => { const o = document.createElement('option'); o.textContent = n; sel.appendChild(o); });
+    sel.dataset.id = id; $('passo2').style.display = 'block';
+    mostrar('Planilha: ' + m.properties.title);
+  } catch (e) { mostrar(e.message, true); }
+});
+
+$('btnSalvar').onclick = () => comToken(async () => {
+  const id = $('abas').dataset.id, aba = $('abas').value;
+  mostrar('Conferindo a aba…');
+  try { await carregarQuadro(id, aba); ls.set('planilha', id); ls.set('aba', aba); telaBotoes(); mostrar('Pronto! Toque no tipo de diligência.'); }
+  catch (e) { mostrar(e.message, true); }
+});
+
+/* ---------- Aviso ---------- */
+function mostrar(texto, erro, comDesfazer) {
+  const a = $('aviso');
+  $('avisoTexto').textContent = texto;
+  $('btnDesfazer').style.display = comDesfazer ? '' : 'none';
+  a.className = erro ? 'erro' : ''; a.style.display = 'flex';
+  clearTimeout(timer);
+  timer = setTimeout(() => { a.style.display = 'none'; if (comDesfazer) ultimo = null; }, erro ? 7000 : 5000);
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+window.addEventListener('load', iniciarGoogle);
+</script>
+</body>
+</html>
