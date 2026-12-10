@@ -1,7 +1,4 @@
-// Preencha estes dois valores (veja COMO-INSTALAR-V2.md)
 window.CONFIG = {
-  // ID do cliente OAuth criado no Google Cloud (termina em .apps.googleusercontent.com)
-  CLIENT_ID: 'COLE_AQUI_O_CLIENT_ID.apps.googleusercontent.com',
-  // URL do App da Web do Registro central (termina em /exec)
-  URL_REGISTRO_CENTRAL: 'COLE_AQUI_A_URL_DO_REGISTRO_CENTRAL'
+  CLIENT_ID: '176130673236-puqgi6avjl7en5874938cj7ggasul004.apps.googleusercontent.com',
+  URL_REGISTRO_CENTRAL: 'https://script.google.com/macros/s/AKfycbws7k4CT4zseCYuBlPgb9E1auqxOWfRoaHX5KbPjuZu2-VnYU8QPVjegVkavbySBKRqdg/exec'
 };
