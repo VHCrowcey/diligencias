@@ -202,7 +202,14 @@ async function carregarQuadro(id, aba) {
   quadro = { id, aba, categorias, colMes };
 }
 
-async function somar(categoria, mes, delta) {
+// Fila: as gravações na planilha acontecem uma de cada vez, na ordem dos toques.
+let fila = Promise.resolve();
+function somar(categoria, mes, delta) {
+  const p = fila.then(() => somarAgora(categoria, mes, delta));
+  fila = p.catch(() => {});
+  return p;
+}
+async function somarAgora(categoria, mes, delta) {
   const cat = quadro.categorias.find(c => c.nome === categoria);
   const col = quadro.colMes[mes];
   if (col === undefined) throw new Error('Coluna do mês ' + MESES[mes] + ' não encontrada.');
@@ -232,7 +239,7 @@ function tocar(cat) {
     navigator.geolocation.getCurrentPosition(
       p => enviar(cat, { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
       e => mostrar('GPS indisponível (' + e.message + '). Nada foi gravado.', true),
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
   });
 }
 
@@ -250,17 +257,24 @@ async function enviar(cat, gps) {
   mostrar('Gravando…');
   try {
     await somar(cat, mes, n);
-    const reg = { acao: 'registrar', id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random(),
-      planilha: quadro.id, aba: quadro.aba, categoria: cat, mes: MESES[mes], gps, qtd: n };
-    try { await central(reg); }
-    catch (e) { await somar(cat, mes, -n).catch(() => {}); throw new Error('Nada foi gravado: ' + e.message); }
-    ultimo = { id: reg.id, categoria: cat, mes, qtd: n };
-    contar(cat, n);
-    setQtd(1);
-    if (navigator.vibrate) navigator.vibrate(60);
-    mostrar('✔ ' + cat + ' +' + n, false, true);
-  } catch (e) { mostrar(e.message, true); }
-  finally { ocupado = false; }
+  } catch (e) { ocupado = false; return mostrar(e.message, true); }
+  ocupado = false;
+  // Já gravou na planilha: confirma na hora e manda o histórico em segundo plano.
+  const reg = { acao: 'registrar', id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random(),
+    planilha: quadro.id, aba: quadro.aba, categoria: cat, mes: MESES[mes], gps, qtd: n };
+  const u = { id: reg.id, categoria: cat, mes, qtd: n };
+  u.pend = central(reg).then(() => true, async e => {
+    await somar(cat, mes, -n).catch(() => {});   // não deixa número sem histórico
+    contar(cat, -n);
+    if (ultimo === u) ultimo = null;
+    mostrar('Não registrado (' + e.message + '). O +' + n + ' de ' + cat + ' foi desfeito.', true);
+    return false;
+  });
+  ultimo = u;
+  contar(cat, n);
+  setQtd(1);
+  if (navigator.vibrate) navigator.vibrate(60);
+  mostrar('✔ ' + cat + ' +' + n, false, true);
 }
 
 $('btnDesfazer').onclick = () => {
@@ -268,7 +282,11 @@ $('btnDesfazer').onclick = () => {
   const u = ultimo; ultimo = null;
   comToken(async () => {
     mostrar('Desfazendo…');
-    try { await somar(u.categoria, u.mes, -u.qtd); await central({ acao: 'desfazer', id: u.id }); contar(u.categoria, -u.qtd); mostrar('Registro desfeito (−' + u.qtd + ').'); }
+    try {
+      if (!(await u.pend)) return; // o histórico falhou e o lançamento já foi desfeito
+      await somar(u.categoria, u.mes, -u.qtd); contar(u.categoria, -u.qtd); mostrar('Registro desfeito (−' + u.qtd + ').');
+      central({ acao: 'desfazer', id: u.id }).catch(() => {});
+    }
     catch (e) { mostrar(e.message, true); }
   });
 };
