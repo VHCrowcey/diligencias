@@ -30,6 +30,13 @@
   .badge:empty { display: none; }
   .gpsicon { display: block; font-size: 11px; font-weight: 400; color: #8a6d00; margin-top: 4px; }
   #rodape { display: none; padding: 0 12px 100px; }
+  #qtdBar { display: none; align-items: center; gap: 8px; padding: 12px 12px 0; position: sticky; top: 0; background: #f2f3f5; z-index: 2; }
+  #qtdBar span.rot { font-size: 14px; color: #555; margin-right: auto; }
+  #qtdBar button { min-width: 44px; height: 44px; border: 0; border-radius: 10px; background: #fff; font-size: 22px; font-weight: 700;
+    box-shadow: 0 1px 3px rgba(0,0,0,.15); color: #1c1c1c; }
+  #qtdBar .atalho { font-size: 15px; min-width: 40px; }
+  #qtdValor { min-width: 44px; text-align: center; font-size: 22px; font-weight: 700; }
+  #qtdBar.mais #qtdValor { color: #b35c00; }
   #aviso { position: fixed; left: 12px; right: 12px; bottom: max(16px, env(safe-area-inset-bottom)); background: #1c1c1c; color: #fff;
     border-radius: 10px; padding: 14px; display: none; align-items: center; justify-content: space-between; gap: 10px; }
   #aviso.erro { background: #b3261e; }
@@ -58,6 +65,11 @@
   <button class="btn cinza" id="btnSair1" style="margin-top:24px">Sair / trocar de conta</button>
 </div>
 
+<div id="qtdBar">
+  <span class="rot">Quantidade</span>
+  <button id="qtdMenos">−</button><span id="qtdValor">1</span><button id="qtdMais">+</button>
+  <button class="atalho" data-q="5">5</button><button class="atalho" data-q="10">10</button>
+</div>
 <div id="grade"></div>
 <div id="rodape">
   <button class="btn cinza" id="btnTrocar">Trocar planilha ou aba</button>
@@ -132,6 +144,7 @@ function sairLocal() {
 function telas(qual) {
   ['telaLogin', 'telaConfig'].forEach(t => $(t).style.display = t === qual ? 'block' : 'none');
   $('grade').style.display = qual === 'botoes' ? 'grid' : 'none';
+  $('qtdBar').style.display = qual === 'botoes' ? 'flex' : 'none';
   $('rodape').style.display = qual === 'botoes' ? 'block' : 'none';
 }
 function telaLogin() { $('usuario').textContent = ''; telas('telaLogin'); }
@@ -223,21 +236,29 @@ function tocar(cat) {
   });
 }
 
+/* ---------- Quantidade (volta para 1 depois de cada lançamento) ---------- */
+let qtd = 1;
+function setQtd(n) { qtd = Math.max(1, Math.min(99, n)); $('qtdValor').textContent = qtd; $('qtdBar').className = qtd > 1 ? 'mais' : ''; }
+$('qtdMenos').onclick = () => setQtd(qtd - 1);
+$('qtdMais').onclick = () => setQtd(qtd + 1);
+document.querySelectorAll('#qtdBar .atalho').forEach(b => b.onclick = () => setQtd(Number(b.dataset.q)));
+
 let ocupado = false;
 async function enviar(cat, gps) {
   if (ocupado) return; ocupado = true;
-  const mes = new Date().getMonth();
+  const mes = new Date().getMonth(), n = qtd;
   mostrar('Gravando…');
   try {
-    await somar(cat, mes, 1);
+    await somar(cat, mes, n);
     const reg = { acao: 'registrar', id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random(),
-      planilha: quadro.id, aba: quadro.aba, categoria: cat, mes: MESES[mes], gps };
+      planilha: quadro.id, aba: quadro.aba, categoria: cat, mes: MESES[mes], gps, qtd: n };
     try { await central(reg); }
-    catch (e) { await somar(cat, mes, -1).catch(() => {}); throw new Error('Nada foi gravado: ' + e.message); }
-    ultimo = { id: reg.id, categoria: cat, mes };
-    contar(cat, 1);
+    catch (e) { await somar(cat, mes, -n).catch(() => {}); throw new Error('Nada foi gravado: ' + e.message); }
+    ultimo = { id: reg.id, categoria: cat, mes, qtd: n };
+    contar(cat, n);
+    setQtd(1);
     if (navigator.vibrate) navigator.vibrate(60);
-    mostrar('✔ ' + cat + ' +1', false, true);
+    mostrar('✔ ' + cat + ' +' + n, false, true);
   } catch (e) { mostrar(e.message, true); }
   finally { ocupado = false; }
 }
@@ -247,7 +268,7 @@ $('btnDesfazer').onclick = () => {
   const u = ultimo; ultimo = null;
   comToken(async () => {
     mostrar('Desfazendo…');
-    try { await somar(u.categoria, u.mes, -1); await central({ acao: 'desfazer', id: u.id }); contar(u.categoria, -1); mostrar('Registro desfeito.'); }
+    try { await somar(u.categoria, u.mes, -u.qtd); await central({ acao: 'desfazer', id: u.id }); contar(u.categoria, -u.qtd); mostrar('Registro desfeito (−' + u.qtd + ').'); }
     catch (e) { mostrar(e.message, true); }
   });
 };
